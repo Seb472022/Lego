@@ -1,0 +1,1465 @@
+<!DOCTYPE html>
+<!--
+Modified version of https://github.com/msmiyels/move-hub-pad (steering smoothing added).
+
+The MIT License (MIT)
+
+Copyright (c) 2026 Michael Steffen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Move Hub Pad · direction douce</title>
+<meta name="robots" content="noindex">
+<style>
+/* Lamborghini: absolute black, white type, one gold CTA. Depth comes
+   from surface steps (#000 → #181818 → #202020), never from shadows.
+   Zero radius everywhere except the switch. Uppercase, weight 400.
+   Cyan is the informational accent (live state, active tab, slider);
+   red is reserved for urgent states: the STOP control and critical
+   battery. Amber marks the battery-low step in between. */
+
+:root{
+  color-scheme: dark;
+
+  --black:#000000;
+  --iron:#181818;                 /* tracks, log, inputs */
+  --charcoal:#202020;             /* dividers, elevated panels */
+  --shadow:#313131;
+  --graphite:#494949;
+  --ash:#7d7d7d;                  /* body / muted text */
+  --steel:#969696;                /* disabled, subtle labels, neutral badge */
+  --white:#ffffff;
+  --smoke:#f5f5f5;
+  --ghost-line: rgba(255,255,255,.5);
+
+  --gold:#ffc000;                 /* primary CTA only */
+  --gold-dark:#917300;
+  --gold-text:#ffce3e;
+  --cyan:#29abe2;                 /* informational accent */
+  --teal:#1eaedb;                 /* ghost hover */
+  --link:#3860be;
+  --amber:#f59e0b;                 /* battery low */
+
+  --stop:#e10600;                 /* emergency stop, critical battery */
+  --stop-dark:#a50400;
+
+  --ease:cubic-bezier(.16,1,.3,1);
+  box-sizing:border-box;
+}
+
+
+*,*::before,*::after{box-sizing:inherit}
+
+html,body{height:100%}
+body{
+  margin:0;
+  background:var(--black);
+  color:var(--white);
+  font-family:"Archivo",Roboto,"Helvetica Neue",Arial,sans-serif;
+  font-size:15px;
+  line-height:1.5;
+  -webkit-text-size-adjust:100%;
+  -webkit-user-select:none;
+  user-select:none;
+  overscroll-behavior:none;
+  overflow:hidden;
+}
+
+::selection{background:var(--gold);color:var(--black)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--graphite);border:3px solid transparent;background-clip:padding-box}
+*{scrollbar-color:var(--graphite) transparent;scrollbar-width:thin}
+
+a{color:var(--white);text-decoration:underline;text-underline-offset:3px}
+a:hover{color:var(--link)}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+
+/* app shell: one viewport, no page scroll */
+.wrap{
+  max-width:820px;margin:0 auto;width:100%;
+  display:flex;flex-direction:column;
+  height:100vh;height:100dvh;
+  padding:0 16px;
+  padding-top:max(16px, env(safe-area-inset-top,16px));
+}
+
+/* header */
+.strip{flex:none;display:flex;flex-direction:column;gap:12px;margin-bottom:16px}
+.mark{font-weight:400;font-size:18px;letter-spacing:.06em;text-transform:uppercase;color:var(--white)}
+
+.pillrow{display:flex;gap:6px}
+.pill{
+  flex:1 1 0;min-width:0;display:inline-flex;align-items:center;justify-content:center;
+  border:1px solid var(--ghost-line);padding:6px 6px;
+  font-size:11px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:var(--steel);
+}
+.pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pill.warn{color:var(--steel);border-color:var(--ghost-line)}
+.pill.on{color:var(--black);background:var(--cyan);border-color:var(--cyan)}
+.pill.low{color:var(--black);background:var(--amber);border-color:var(--amber)}
+.pill.crit{color:var(--white);background:var(--stop);border-color:var(--stop)}
+
+/* panels */
+.panels{flex:1;min-height:0;position:relative}
+.panel{height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 0 max(16px, env(safe-area-inset-bottom,16px))}
+.panel > :first-child{margin-top:0}
+.panel[hidden]{display:none}
+
+/* tabs */
+/* one strip under the header at every width; selection is a 2px white
+   rule on the bottom edge - no fill, no radius. */
+.switcher{
+  flex:none;display:flex;
+  margin:0 0 20px;
+  border-bottom:1px solid var(--charcoal);
+}
+.switcher button{
+  flex:1 1 0;min-width:0;min-height:44px;
+  font:inherit;font-size:12px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:var(--ash);
+  background:transparent;border:none;border-radius:0;
+  padding:10px 8px;cursor:pointer;touch-action:manipulation;
+  box-shadow:inset 0 -2px 0 transparent;
+  transition:color .12s var(--ease),box-shadow .12s var(--ease);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+@media (hover:hover){ .switcher button:not([aria-selected="true"]):hover{color:var(--white);background:transparent;border-color:transparent} }
+.switcher button[aria-selected="true"]{color:var(--white);box-shadow:inset 0 -2px 0 var(--white)}
+.switcher button:active{opacity:1}
+
+/* drive */
+.cluster{margin:0 0 24px}
+.state{font-size:22px;font-weight:400;line-height:1.15;letter-spacing:.02em;text-transform:uppercase;margin:0 0 18px;display:flex;flex-direction:column;gap:6px;color:var(--white)}
+.state small{font-size:13px;font-weight:400;letter-spacing:0;text-transform:none;line-height:1.5;color:var(--ash)}
+.state.lock{color:var(--gold-text)}
+.state.live{color:var(--cyan)}
+.state.err{color:var(--stop)}
+
+.rowlabel{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ash);margin-bottom:6px}
+.rowlabel b{color:var(--white);font-weight:400;font-size:14px;letter-spacing:0;font-variant-numeric:tabular-nums}
+.steer,.meter{position:relative;height:8px;background:var(--iron);overflow:hidden;margin-bottom:14px}
+.steer .fill{position:absolute;top:0;bottom:0;left:50%;width:50%;transform-origin:0 50%;transform:scaleX(0);background:var(--white)}
+.steer .tick{position:absolute;top:0;bottom:0;left:50%;width:2px;margin-left:-1px;background:var(--graphite)}
+.meter .fill{position:absolute;top:0;bottom:0;left:0;width:100%;transform-origin:0 50%;transform:scaleX(0);background:var(--cyan)}
+.meter.brake{margin-bottom:0}
+.meter.brake .fill{background:var(--stop)}
+
+/* buttons */
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px}
+button{
+  font:inherit;font-size:14px;line-height:1.3;font-weight:400;letter-spacing:.14em;text-transform:uppercase;color:var(--white);
+  background:transparent;border:1px solid var(--ghost-line);border-radius:0;
+  padding:12px 16px;min-height:48px;
+  cursor:pointer;touch-action:manipulation;
+  transition:background .12s var(--ease),border-color .12s var(--ease),color .12s var(--ease),opacity .12s var(--ease);
+}
+@media (hover:hover){
+  button:not([disabled]):hover{background:var(--teal);border-color:var(--teal);color:var(--black)}
+  button.primary:not([disabled]):hover{background:var(--gold-dark);border-color:var(--gold-dark);color:var(--black)}
+  button.stop:not([disabled]):hover{background:var(--stop-dark);border-color:var(--stop-dark);color:var(--white)}
+}
+button:active{opacity:.7}
+button[disabled]{opacity:.35;cursor:default}
+button.primary{background:var(--gold);border-color:var(--gold);color:var(--black)}
+/* connected: the live colour, full opacity */
+button.primary[disabled]{background:var(--cyan);border-color:var(--cyan);color:var(--black);opacity:1}
+button.stop{background:var(--stop);border-color:var(--stop);color:var(--white);font-weight:700;letter-spacing:.2em}
+
+@media (min-width:560px){ .actions{grid-template-columns:repeat(4,1fr)} }
+
+/* settings: rows on black, charcoal rules */
+/* A group opens with an eyebrow heading on a shadow rule and closes without
+   one, so two rules never sit next to each other. */
+.group{margin:24px 0 28px}
+.group h2{font-size:11px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:var(--ash);margin:0;padding:0 0 8px;border-bottom:1px solid var(--shadow)}
+.group .note{margin:10px 0 0}
+.group .btnrow{margin:12px 0 0}
+.field{display:flex;align-items:center;gap:14px;padding:12px 0;min-height:52px;border-bottom:1px solid var(--charcoal)}
+.group .field:not(:has(~ .field)){border-bottom:none}
+.field label{flex:1;font-size:15px;color:var(--white)}
+.field label em{display:block;font-style:normal;font-size:13px;color:var(--ash);line-height:1.45;margin-top:2px}
+.field output{min-width:40px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ash);font-size:13px}
+.field button{padding:6px 14px;min-height:34px;font-size:12px;letter-spacing:.12em}
+
+/* range: a flat iron track and a square white thumb - no shadow, no outline */
+input[type=range]{
+  flex:0 0 150px;margin:0;height:24px;
+  appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer;
+}
+input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--charcoal);border:none}
+input[type=range]::-webkit-slider-thumb{
+  appearance:none;-webkit-appearance:none;
+  width:14px;height:14px;margin-top:-5px;border-radius:0;border:none;
+  background:var(--white);box-shadow:none;
+}
+input[type=range]::-moz-range-track{height:4px;background:var(--charcoal);border:none}
+input[type=range]::-moz-range-progress{height:4px;background:var(--cyan)}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:0;border:none;background:var(--white);box-shadow:none}
+input[type=range]:focus-visible{outline:none}
+input[type=range]:focus-visible::-webkit-slider-thumb{outline:2px solid var(--cyan);outline-offset:2px}
+input[type=range]:focus-visible::-moz-range-thumb{outline:2px solid var(--cyan);outline-offset:2px}
+
+/* checkbox → switch: the one rounded element in the system */
+input[type=checkbox]{
+  appearance:none;-webkit-appearance:none;
+  width:42px;height:24px;border-radius:20px;margin:0;flex:none;
+  background:transparent;border:1px solid #dddddd;position:relative;cursor:pointer;
+  transition:background .15s var(--ease),border-color .15s var(--ease);
+}
+input[type=checkbox]::after{
+  content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;
+  background:var(--white);transition:transform .15s var(--ease),background .15s var(--ease);
+}
+input[type=checkbox]:checked{background:var(--white);border-color:var(--white)}
+input[type=checkbox]:checked::after{transform:translateX(18px);background:var(--black)}
+
+select{
+  font:inherit;font-size:14px;line-height:1.3;
+  appearance:none;-webkit-appearance:none;
+  background:var(--black) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 14px;
+  color:var(--white);border:1px solid var(--ash);border-radius:0;
+  padding:8px 32px 8px 12px;max-width:100%;
+}
+select:focus{border-color:var(--white);outline:none}
+
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.btnrow button{padding:8px 16px;min-height:40px;font-size:12px;letter-spacing:.12em}
+.note{font-size:13px;color:var(--ash);margin:12px 0 0;line-height:1.55}
+@media (hover:none){ .note.kbd{display:none} }
+/* license and disclaimer, set apart like on the guide page */
+.legal{margin-top:20px;padding-top:4px;border-top:1px solid var(--charcoal)}
+
+/* ports table */
+.tablecard{margin-top:14px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:10px 6px;border-bottom:1px solid var(--charcoal);vertical-align:middle}
+th{color:var(--ash);font-weight:500;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+td:first-child,th:first-child{padding-left:0}
+td:last-child,th:last-child{padding-right:0;text-align:right}
+td.num{font-variant-numeric:tabular-nums;color:var(--ash)}
+td[colspan]{text-align:left;padding:14px 0;color:var(--ash)}
+td select{padding:5px 28px 5px 10px;font-size:13px}
+td button{padding:4px 12px;min-height:30px;font-size:11px}
+
+/* narrow screens: sliders and dropdowns drop below their label instead of
+   squeezing the hint text. Switch rows stay label-left, switch-right. */
+@media (max-width:599px){
+  .field:has(input[type=range]),
+  .field:has(select){flex-wrap:wrap;row-gap:10px}
+  .field:has(input[type=range]) label,
+  .field:has(select) label{flex:1 1 100%}
+  input[type=range]{flex:1 1 auto}
+  select{flex:1 1 auto}
+}
+
+/* log, raw readout */
+#log,#rawInput{
+  background:var(--iron);padding:12px 14px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;
+  white-space:pre-wrap;color:var(--smoke);-webkit-user-select:text;user-select:text;caret-color:var(--gold);
+}
+#log{min-height:260px}
+#log:empty::before{content:"No packets yet - connect the hub to see traffic here.";color:var(--ash)}
+#log .t{color:var(--ash)}
+#log .bad{color:var(--stop)}
+#log .good{color:var(--cyan)}
+#rawInput{margin:12px 0 0}
+#rawInput[hidden]{display:none}
+
+@media (prefers-reduced-motion:no-preference){ .meter .fill,.steer .fill{transition:transform .06s linear} }
+@media (prefers-reduced-motion:reduce){ *{transition:none !important} }
+
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+<header class="strip">
+  <div class="mark">Move Hub Pad · direction douce</div>
+  <div class="pillrow">
+    <span class="pill" id="pillHub"><span>Hub offline</span></span>
+    <span class="pill" id="pillPad"><span>No controller</span></span>
+    <span class="pill" id="pillBat"><span>Battery -</span></span>
+  </div>
+</header>
+
+<nav class="switcher" role="tablist" aria-label="Sections">
+  <button type="button" role="tab" data-panel="drive" aria-selected="true">Drive</button>
+  <button type="button" role="tab" data-panel="controller" aria-selected="false">Pad</button>
+  <button type="button" role="tab" data-panel="ports" aria-selected="false">Ports</button>
+  <button type="button" role="tab" data-panel="config" aria-selected="false">Config</button>
+  <button type="button" role="tab" data-panel="log" aria-selected="false">Log</button>
+</nav>
+
+<main class="panels">
+
+  <section class="panel" id="panel-drive" data-panel="drive">
+    <section class="cluster">
+      <p class="state" id="stateLine">Not connected <small id="stateHint">Press the green hub button until it blinks, then connect.</small></p>
+
+      <div class="rowlabel"><span>Steering</span><b id="valSteer">0</b></div>
+      <div class="steer"><div class="fill" id="barSteer"></div><div class="tick"></div></div>
+
+      <div class="rowlabel"><span>Throttle</span><b id="valThrottle">0</b></div>
+      <div class="meter"><div class="fill" id="barThrottle"></div></div>
+
+      <div class="rowlabel"><span>Reverse</span><b id="valBrake">0</b></div>
+      <div class="meter brake"><div class="fill" id="barBrake"></div></div>
+    </section>
+
+    <div class="actions">
+      <button class="primary" id="btnConnect">Connect hub</button>
+      <button class="stop" id="btnStop">STOP</button>
+      <button class="ghost" id="btnLights">Lights off</button>
+      <button class="ghost" id="btnDisconnect" disabled>Disconnect</button>
+    </div>
+
+    <p class="note kbd">Keyboard also works for testing on a desktop: W / S drive, A / D steer, B brakes, L toggles the lights, Space stops.</p>
+    <p class="note">For LEGO® Technic sets 42176, 42214 and 42239. Step by step: <a href="https://msmiyels.github.io/move-hub-pad/guide/" target="_blank" rel="noopener">How to use a controller with the LEGO Technic Move Hub</a>.</p>
+    <footer class="legal">
+      <p class="note">Modified version of Move Hub Pad by Michael Steffen (msmiyels). MIT licensed. Original documentation and source code on <a href="https://github.com/msmiyels/move-hub-pad" target="_blank" rel="noopener">GitHub</a>.</p>
+      <p class="note">Experimental project, use at your own risk: no liability for damage to hardware, property or anything else. LEGO® is a trademark of the LEGO Group, which does not sponsor, authorise or endorse this project.</p>
+    </footer>
+  </section>
+
+  <section class="panel" id="panel-controller" data-panel="controller" hidden>
+    <div class="group">
+      <h2>Controller</h2>
+      <p class="note" id="padInfo">Press any button on the controller once - browsers only report a gamepad after its first input.</p>
+      <div class="field"><label for="padPick">Controller in use<em>Some mice and keyboards announce themselves as gamepads too</em></label>
+        <select id="padPick"><option value="">Choose automatically</option></select></div>
+      <div class="field"><label for="setThrottleMode">Throttle and reverse on<em>Triggers are finer, the stick lets one thumb do everything</em></label>
+        <select id="setThrottleMode">
+          <option value="triggers">R2 and L2</option>
+          <option value="stick">Right stick, up and down</option>
+          <option value="both">Both at once</option>
+        </select></div>
+      <div class="field"><label for="setStickInvert">Push stick up to go forward</label><input type="checkbox" id="setStickInvert"></div>
+      <div class="field"><label for="setDeadzone">Deadzone<em>Ignore small stick movement around centre</em></label>
+        <input type="range" id="setDeadzone" min="0" max="30" step="1"><output id="outDeadzone"></output></div>
+    </div>
+    <div class="group">
+      <h2>Mapping</h2>
+      <p class="note">Default mapping: R2 accelerates, L2 reverses, left stick steers, Square brakes, Circle toggles the lights, Options stops. If an input does nothing, teach it here.</p>
+      <div class="field"><label for="learnThrottle">Throttle</label><output id="mapThrottle"></output><button id="learnThrottle">Teach</button></div>
+      <div class="field"><label for="learnBrake">Reverse</label><output id="mapBrake"></output><button id="learnBrake">Teach</button></div>
+      <div class="field"><label for="learnDrive">Drive stick</label><output id="mapDrive"></output><button id="learnDrive">Teach</button></div>
+      <div class="field"><label for="learnSteer">Steering</label><output id="mapSteer"></output><button id="learnSteer">Teach</button></div>
+      <div class="field"><label for="learnHandbrake">Brake button</label><output id="mapHandbrake"></output><button id="learnHandbrake">Teach</button></div>
+      <div class="field"><label for="learnLights">Lights button</label><output id="mapLights"></output><button id="learnLights">Teach</button></div>
+      <div class="field"><label for="learnStop">Stop button</label><output id="mapStop"></output><button id="learnStop">Teach</button></div>
+      <div class="btnrow">
+        <button id="resetMap">Reset mapping</button>
+      </div>
+    </div>
+    <div class="group">
+      <h2>Diagnostics</h2>
+      <div class="field"><label for="setShowRaw">Show raw controller values<em>Live axis and button readout, for checking what actually moves</em></label>
+        <input type="checkbox" id="setShowRaw"></div>
+      <pre id="rawInput" hidden></pre>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-ports" data-panel="ports" hidden>
+    <p class="note">The hub reports its built-in motors on connect. On the Porsche and the Lamborghini these are ports 50 and 51 (wheels), 52 (steering) and 53 (headlights) - the two wheel motors are built facing each other, so one of them runs inverted.</p>
+    <div class="tablecard">
+      <table><thead><tr><th>Port</th><th>Device</th><th>Role</th><th>Invert</th><th></th></tr></thead>
+      <tbody id="portRows"><tr><td colspan="5" class="num">Nothing detected yet.</td></tr></tbody></table>
+    </div>
+    <div class="btnrow">
+      <button id="btnKnownLayout">Apply known 42176 / 42214 layout</button>
+      <button id="btnClearPorts">Clear assignments</button>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-config" data-panel="config" hidden>
+    <div class="group">
+      <h2>Direction douce</h2>
+      <div class="field"><label for="setSteerTime">Temps de braquage<em>De tout à gauche à tout à droite. Plus haut = plus lent et plus doux. 0 = direct</em></label>
+        <input type="range" id="setSteerTime" min="0" max="2000" step="50"><output id="outSteerTime"></output></div>
+      <div class="field"><label for="setReturnTime">Temps de retour au centre<em>Même échelle. Garder plus court que le braquage</em></label>
+        <input type="range" id="setReturnTime" min="0" max="2000" step="50"><output id="outReturnTime"></output></div>
+      <div class="field"><label for="setExpo">Courbe du joystick<em>Plus haut = plus de finesse autour du centre</em></label>
+        <input type="range" id="setExpo" min="0" max="100" step="5"><output id="outExpo"></output></div>
+      <div class="field"><label for="setSteerSpeedCut">Braquage réduit à pleine vitesse<em>0 % = même braquage à toute vitesse</em></label>
+        <input type="range" id="setSteerSpeedCut" min="0" max="70" step="5"><output id="outSteerSpeedCut"></output></div>
+    </div>
+    <div class="group">
+      <h2>Driving</h2>
+      <div class="field"><label for="setMaxPower">Power limit<em>Start low. 100% is quick enough to hurt the gears on a hard stop.</em></label>
+        <input type="range" id="setMaxPower" min="20" max="100" step="5"><output id="outMaxPower"></output></div>
+      <div class="field"><label for="setTurnAssist">Turn assist<em>Slows the inner wheel while steering, so the car actually turns</em></label>
+        <input type="range" id="setTurnAssist" min="0" max="80" step="5"><output id="outTurnAssist"></output></div>
+      <div class="field"><label for="setSteerTorque">Steering force<em>Torque against the mechanical end stops</em></label>
+        <input type="range" id="setSteerTorque" min="20" max="100" step="5"><output id="outSteerTorque"></output></div>
+      <div class="field"><label for="setSteerHold">Ease off when held<em>Fades to half force once the steering stops moving</em></label>
+        <input type="checkbox" id="setSteerHold"></div>
+    </div>
+    <div class="group">
+      <h2>Direction</h2>
+      <div class="field"><label for="setInvertDrive">Reverse drive direction</label><input type="checkbox" id="setInvertDrive"></div>
+      <div class="field"><label for="setInvertSteer">Reverse steering direction</label><input type="checkbox" id="setInvertSteer"></div>
+      <div class="field"><label for="setSwapSides">Swap left and right wheel<em>Use if the car turns the wrong way into corners</em></label>
+        <input type="checkbox" id="setSwapSides"></div>
+    </div>
+    <div class="group">
+      <h2>Hub</h2>
+      <div class="field"><label for="setLightBrightness">Light brightness</label>
+        <input type="range" id="setLightBrightness" min="10" max="100" step="5"><output id="outLightBrightness"></output></div>
+      <div class="field"><label for="setHubColour">Hub button colour</label>
+        <select id="setHubColour">
+          <option value="-1">Leave alone</option><option value="0">Off</option><option value="1">Pink</option>
+          <option value="3">Blue</option><option value="6">Green</option><option value="7">Yellow</option>
+          <option value="8">Orange</option><option value="9">Red</option><option value="10">White</option>
+        </select></div>
+      <div class="field"><label for="setWithResponse">Wait for write acknowledgement<em>Turn off if commands are accepted but nothing moves</em></label>
+        <input type="checkbox" id="setWithResponse"></div>
+      <div class="field"><label for="setAutoReconnect">Reconnect automatically</label><input type="checkbox" id="setAutoReconnect"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-log" data-panel="log" hidden>
+    <div class="btnrow">
+      <button id="btnHubInfo">Hub info</button>
+      <button id="btnCopyLog">Copy log</button>
+      <button id="btnClearLog">Clear log</button>
+    </div>
+    <div id="log"></div>
+    <p class="note" id="txStats">Sent 0 · failed 0</p>
+    <div class="group">
+      <h2>Logging</h2>
+      <div class="field"><label for="setHexLog">Log every packet as hex</label><input type="checkbox" id="setHexLog"></div>
+    </div>
+  </section>
+
+</main>
+
+
+</div>
+<script type="module">
+// LEGO Wireless Protocol v3 - constants
+const SERVICE_UUID = '00001623-1212-efde-1623-785feabcd123';
+const CHAR_UUID    = '00001624-1212-efde-1623-785feabcd123';
+
+const DEVICE_NAMES = {
+  0x0014:'Voltage', 0x0015:'Current', 0x0017:'Hub light',
+  0x0039:'Accelerometer', 0x003a:'Gyro', 0x003b:'Tilt', 0x003c:'Temperature',
+  0x0056:'Drive motor', 0x0057:'Steering motor', 0x0058:'Headlights', 0x0059:'Drive VM'
+};
+/* Only these device types ever receive a write. Writing to the internal
+   sensor ports is known to lock the hub up until it is power cycled. */
+const WRITABLE_TYPES = new Set([0x0017, 0x0056, 0x0057, 0x0058]);
+const ROLES = ['none','drive','steer','lights','hublight'];
+
+const KNOWN_LAYOUT = {           // verified on 42176, identical hub in 42214 / 42239
+  50:{role:'drive', invert:true},
+  51:{role:'drive', invert:false},
+  52:{role:'steer', invert:false},
+  53:{role:'lights',invert:false},
+  63:{role:'hublight',invert:false}
+};
+const HEADLIGHT_MASK = 0x36;     // the four body lights, leaving out LEDs 1 and 4
+const BRAKE = 127;               // motor power 127 = brake, 0 = coast
+
+const ERROR_CODES = {
+  0x01:'ACK', 0x02:'MACK', 0x03:'buffer overflow', 0x04:'timeout',
+  0x05:'command not recognised', 0x06:'invalid parameter (wrong port or unsupported command)',
+  0x07:'overcurrent', 0x08:'internal error'
+};
+
+// Settings
+const $ = id => document.getElementById(id);
+
+const STORE_KEY = 'movehub-pad-doux.v1';
+const DEFAULTS = {
+  maxPower:80, turnAssist:30, steerTorque:30, steerHold:false,
+  deadzone:5, expo:60,
+  steerTime:600, returnTime:350, steerSpeedCut:0,
+  invertDrive:false, invertSteer:false, swapSides:false,
+  throttleMode:'triggers', stickInvert:true,
+  lightBrightness:100, hubColour:-1,
+  withResponse:true, autoReconnect:true, hexLog:false, padId:'', showRaw:false,
+  map:{
+    throttle:{kind:'button', index:7, rest:0, span:1},
+    brake:   {kind:'button', index:6, rest:0, span:1},
+    drive:   {kind:'axis',   index:3, rest:0, span:1},
+    steer:   {kind:'axis',   index:0, rest:0, span:1},
+    handbrake:{kind:'button', index:2},
+    lights:  {kind:'button', index:1},
+    stop:    {kind:'button', index:9}
+  },
+  ports:{}
+};
+
+function loadSettings(){
+  try{
+    const raw = localStorage.getItem(STORE_KEY);
+    if(!raw) return structuredClone(DEFAULTS);
+    const saved = JSON.parse(raw);
+    const merged = Object.assign(structuredClone(DEFAULTS), saved);
+    merged.map = Object.assign(structuredClone(DEFAULTS.map), saved.map || {});
+    merged.ports = saved.ports || {};
+    return merged;
+  }catch(err){ return structuredClone(DEFAULTS); }
+}
+function saveSettings(){
+  try{ localStorage.setItem(STORE_KEY, JSON.stringify(S)); }catch(err){ /* private mode */ }
+}
+const S = loadSettings();
+
+// Log
+const logEl = $('log');
+const logLines = [];
+function log(text, kind){
+  const stamp = new Date().toTimeString().slice(0,8);
+  logLines.push(stamp + '  ' + text);
+  if(logLines.length > 400) logLines.shift();
+  const row = document.createElement('div');
+  if(kind) row.className = kind;
+  const t = document.createElement('span');
+  t.className = 't'; t.textContent = stamp + '  ';
+  row.append(t, document.createTextNode(text));
+  logEl.append(row);
+  while(logEl.childElementCount > 400) logEl.firstElementChild.remove();
+  logEl.scrollTop = logEl.scrollHeight;
+}
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2,'0')).join(' ');
+
+// Write queue
+// One GATT write may be in flight at a time, otherwise the browser
+// throws "GATT operation already in progress". Commands are keyed, so a
+// newer value for the same port replaces a queued older one instead of
+// piling up behind it, and each key is rate limited to stay inside the
+// BLE connection interval.
+const tx = {
+  char:null, pending:new Map(), last:new Map(), running:false, timer:0,
+  sent:0, failed:0, canWriteWithoutResponse:false,
+
+  attach(characteristic){
+    this.char = characteristic;
+    this.canWriteWithoutResponse = !!characteristic.properties.writeWithoutResponse;
+    this.pending.clear(); this.last.clear();
+  },
+  detach(){ this.char = null; this.pending.clear(); clearTimeout(this.timer); },
+
+  send(key, data, opts){
+    if(!this.char) return;
+    const o = opts || {};
+    this.pending.set(key, {data, rate:o.rate == null ? 35 : o.rate, urgent:!!o.urgent});
+    this.pump();
+  },
+
+  async pump(){
+    if(this.running || !this.char) return;
+    this.running = true;
+    try{
+      while(this.pending.size && this.char){
+        const now = performance.now();
+        let key = null, wait = Infinity;
+        for(const [k, item] of this.pending){
+          const due = item.urgent ? 0 : (this.last.get(k) || 0) + item.rate - now;
+          if(due <= 0){ key = k; break; }
+          wait = Math.min(wait, due);
+        }
+        if(key === null){
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => this.pump(), Math.max(4, wait));
+          break;
+        }
+        const item = this.pending.get(key);
+        this.pending.delete(key);
+        this.last.set(key, now);
+        await this.write(item.data);
+      }
+    } finally {
+      this.running = false;
+    }
+  },
+
+  async write(data){
+    const characteristic = this.char;
+    if(!characteristic) return;
+    if(S.hexLog) log('TX  ' + hex(data));
+    try{
+      if(S.withResponse || !this.canWriteWithoutResponse) await characteristic.writeValue(data);
+      else await characteristic.writeValueWithoutResponse(data);
+      this.sent++;
+    }catch(err){
+      this.failed++;
+      const message = String(err && err.message || err);
+      if(/disconnect/i.test(message)){ this.detach(); onLinkLost('write failed: ' + message); }
+      else log('Write failed: ' + message, 'bad');
+    }
+    updateTxStats();
+  }
+};
+
+// Frame builders
+const frame = {
+  motorPower:(port, power) => new Uint8Array([0x08,0x00,0x81,port,0x11,0x51,0x00, power & 0xff]),
+  headlights:(port, mask, brightness) => new Uint8Array([0x09,0x00,0x81,port,0x11,0x51,0x00, mask, brightness]),
+  hubLight:(port, colour) => new Uint8Array([0x08,0x00,0x81,port,0x11,0x51,0x00, colour]),
+  hubProperty:(property, operation) => new Uint8Array([0x05,0x00,0x01, property, operation]),
+  hubAction:(action) => new Uint8Array([0x04,0x00,0x02, action])
+};
+
+// Hub connection
+const hub = {
+  device:null, server:null, connected:false, sendOnly:false,
+  ports:new Map(), battery:null, manualDisconnect:false, scanStage:0, reconnects:0
+};
+
+async function connectHub(){
+  if(!navigator.bluetooth){
+    log('This browser cannot do Web Bluetooth. On iPhone and iPad use Bluefy, on a computer use Chrome or Edge.', 'bad');
+    setState('No Bluetooth support', 'Open this page in Bluefy (iOS) or Chrome / Edge.', 'err');
+    return;
+  }
+  const strategies = [
+    {label:'service filter', options:{filters:[{services:[SERVICE_UUID]}]}},
+    {label:'name filter',    options:{filters:[{namePrefix:'Technic'},{namePrefix:'LEGO'},{namePrefix:'Move'}], optionalServices:[SERVICE_UUID]}},
+    {label:'all devices',    options:{acceptAllDevices:true, optionalServices:[SERVICE_UUID]}}
+  ];
+  const strategy = strategies[Math.min(hub.scanStage, strategies.length - 1)];
+  log('Looking for the hub (' + strategy.label + '). Press the green button on the hub so it blinks.');
+  let device;
+  try{
+    device = await navigator.bluetooth.requestDevice(strategy.options);
+  }catch(err){
+    hub.scanStage = Math.min(hub.scanStage + 1, strategies.length - 1);
+    log('No device picked (' + (err && err.name || 'error') + '). Press Connect again to search a different way.', 'bad');
+    return;
+  }
+  hub.scanStage = 0;
+  if(device !== hub.device) device.addEventListener('gattserverdisconnected', () => onLinkLost('hub closed the connection'));
+  hub.device = device;
+  hub.manualDisconnect = false;
+  await openLink(device);
+}
+
+async function openLink(device){
+  setState('Connecting…', device.name || 'hub');
+  for(let attempt = 1; attempt <= 4; attempt++){
+    try{
+      const server = await device.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      const characteristic = await service.getCharacteristic(CHAR_UUID);
+      hub.server = server;
+      tx.attach(characteristic);
+      hub.sendOnly = true;
+      try{
+        await characteristic.startNotifications();
+        characteristic.removeEventListener('characteristicvaluechanged', onNotification);
+        characteristic.addEventListener('characteristicvaluechanged', onNotification);
+        hub.sendOnly = false;
+      }catch(err){
+        log('Notifications unavailable - running send-only. Assign the ports by hand.', 'bad');
+      }
+      hub.connected = true;
+      hub.reconnects = 0;
+      safety.lock('connected');
+      tx.send('info-type', frame.hubProperty(0x0b, 0x05), {urgent:true});
+      tx.send('info-fw',   frame.hubProperty(0x03, 0x05), {urgent:true});
+      tx.send('battery',   frame.hubProperty(0x06, 0x02), {urgent:true});
+      applyHubColour();
+      log('Connected to ' + (device.name || 'hub') + (hub.sendOnly ? ' (send-only)' : ''), 'good');
+      log('Nothing is sent to the motors until you touch the controller.');
+      refreshUI();
+      return;
+    }catch(err){
+      log('Connection attempt ' + attempt + ' failed: ' + (err && err.message || err), 'bad');
+      if(attempt === 4){
+        setState('Could not connect', 'Power cycle the hub, close the LEGO app, try again.', 'err');
+        return;
+      }
+      await sleep(400 * attempt);
+    }
+  }
+}
+
+function closeLink(reason){
+  hub.connected = false;
+  hub.ports.clear();
+  tx.detach();
+  lights.on = false;
+  lastSent.clear();
+  safety.lock(reason);
+  refreshUI();
+  renderPorts();
+}
+
+function onLinkLost(reason){
+  if(!hub.connected) return;
+  closeLink('disconnected');
+  log('Connection lost - ' + reason, 'bad');
+  if(S.autoReconnect && !hub.manualDisconnect && hub.device && hub.reconnects < 5){
+    hub.reconnects++;
+    log('Reconnecting (' + hub.reconnects + '/5)…');
+    setTimeout(() => { if(!hub.connected) openLink(hub.device); }, 800 * hub.reconnects);
+  }
+}
+
+async function disconnectHub(){
+  hub.manualDisconnect = true;
+  if(hub.connected){
+    stopEverything('disconnecting');
+    await sleep(120);
+    tx.send('bye', frame.hubAction(0x02), {urgent:true});
+    await sleep(150);
+  }
+  try{ if(hub.server && hub.server.connected) hub.server.disconnect(); }catch(err){ /* already gone */ }
+  closeLink('disconnected');
+  log('Disconnected.');
+}
+
+// Incoming messages
+function onNotification(event){
+  const value = event.target.value;
+  const data = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if(S.hexLog) log('RX  ' + hex(data));
+  switch(data[2]){
+    case 0x01: onHubProperty(data); break;
+    case 0x04: onPortAttached(data); break;
+    case 0x05: onHubError(data); break;
+    default: break;
+  }
+}
+
+function onHubProperty(data){
+  const property = data[3];
+  if(property === 0x06){
+    hub.battery = data[5];
+    refreshUI();
+  }else if(property === 0x0b){
+    const id = data[5];
+    log('Hub type 0x' + id.toString(16) + (id === 0x84 ? ' (Technic Move Hub)' : ''));
+  }else if(property === 0x03){
+    log('Firmware ' + hex(data.slice(5)));
+  }
+}
+
+function onPortAttached(data){
+  const port = data[3];
+  const event = data[4];
+  if(event === 0x00){
+    hub.ports.delete(port);
+    renderPorts();
+    return;
+  }
+  const type = data[5] | (data[6] << 8);
+  hub.ports.set(port, {type});
+  if(!S.ports[port]){
+    const known = KNOWN_LAYOUT[port];
+    if(known && DEVICE_NAMES[type]) S.ports[port] = {role:known.role, invert:known.invert};
+    else if(type === 0x0056) S.ports[port] = {role:'drive', invert:false};
+    else if(type === 0x0057) S.ports[port] = {role:'steer', invert:false};
+    else if(type === 0x0058) S.ports[port] = {role:'lights', invert:false};
+    else if(type === 0x0017) S.ports[port] = {role:'hublight', invert:false};
+    saveSettings();
+  }
+  renderPorts();
+}
+
+function onHubError(data){
+  const command = data[3], code = data[4];
+  log('Hub rejected command 0x' + command.toString(16) + ': ' + (ERROR_CODES[code] || ('code 0x' + code.toString(16))), 'bad');
+}
+
+// Port helpers
+function portsWithRole(role){
+  const found = [];
+  for(const port of Object.keys(S.ports).map(Number).sort((a,b) => a - b)){
+    if(S.ports[port] && S.ports[port].role === role) found.push(port);
+  }
+  return found;
+}
+function mayWrite(port){
+  const detected = hub.ports.get(port);
+  if(!detected) return hub.sendOnly;               // send-only mode trusts the manual assignment
+  return WRITABLE_TYPES.has(detected.type);
+}
+function sendMotor(port, power, opts){
+  if(!mayWrite(port)) return;
+  tx.send('p' + port, frame.motorPower(port, clampPower(power)), opts);
+}
+function clampPower(power){
+  if(power === BRAKE) return BRAKE;
+  return clamp(Math.round(power), -100, 100);
+}
+
+// Driving
+const lastSent = new Map();
+const lights = {on:false};
+let steerLastValue = 0, steerLastChange = 0;
+
+// Direction douce: the steering command follows the stick at a limited speed.
+// steerTime = ms from full left to full right; returnTime = same scale, towards centre.
+let steerOut = 0, steerClock = 0;
+function resetSteering(){ steerOut = 0; steerClock = 0; steerLastValue = 0; }
+function smoothSteering(target, now){
+  const dt = steerClock ? clamp(now - steerClock, 0, 50) : 16;
+  steerClock = now;
+  let left = dt;
+  // Towards the centre first, then (if the stick is on the other side) outwards
+  if(steerOut !== 0 && (Math.sign(target) !== Math.sign(steerOut) || Math.abs(target) < Math.abs(steerOut))){
+    const goal = Math.sign(target) === Math.sign(steerOut) ? target : 0;
+    const need = Math.abs(steerOut - goal) * S.returnTime / 2;
+    if(need > left){ steerOut += Math.sign(goal - steerOut) * 2 * left / S.returnTime; return steerOut; }
+    steerOut = goal; left -= need;
+  }
+  const gap = target - steerOut;
+  const step = S.steerTime > 0 ? 2 * left / S.steerTime : 2;
+  steerOut = Math.abs(gap) <= step ? target : steerOut + Math.sign(gap) * step;
+  return steerOut;
+}
+
+function sendIfChanged(port, power, opts){
+  const value = clampPower(power);
+  if(lastSent.get(port) === value) return;
+  lastSent.set(port, value);
+  sendMotor(port, value, opts);
+}
+
+function drive(input){
+  const drivePorts = portsWithRole('drive');
+  const steerPorts = portsWithRole('steer');
+
+  const command = clamp(input.throttle - input.brake, -1, 1) * (S.invertDrive ? -1 : 1);
+  const now = performance.now();
+  const speedCut = 1 - (S.steerSpeedCut / 100) * (input.brakeHold ? 0 : Math.abs(command));
+  const steer = smoothSteering(clamp(input.steer, -1, 1) * (S.invertSteer ? -1 : 1) * speedCut, now);
+
+  if(input.brakeHold){
+    for(const port of drivePorts) sendIfChanged(port, BRAKE);
+  }else{
+    let sideA = command * S.maxPower;
+    let sideB = sideA;
+    const inner = 1 - (S.turnAssist / 100) * Math.abs(steer);
+    if(steer > 0) sideB *= inner; else if(steer < 0) sideA *= inner;
+    if(S.swapSides){ const swap = sideA; sideA = sideB; sideB = swap; }
+
+    drivePorts.forEach((port, index) => {
+      const value = (index === 0 ? sideA : sideB) * (S.ports[port].invert ? -1 : 1);
+      sendIfChanged(port, value);
+    });
+  }
+
+  if(Math.abs(steer - steerLastValue) > 0.04){ steerLastValue = steer; steerLastChange = now; }
+  let torque = S.steerTorque;
+  if(S.steerHold) torque *= 1 - 0.5 * clamp((now - steerLastChange - 400) / 1000, 0, 1);  // fade, no step
+  for(const port of steerPorts){
+    sendIfChanged(port, steer * torque * (S.ports[port].invert ? -1 : 1));
+  }
+}
+
+function setLights(on){
+  lights.on = on;
+  const brightness = on ? S.lightBrightness : 0;
+  for(const port of portsWithRole('lights')){
+    if(!mayWrite(port)) continue;
+    tx.send('l' + port, frame.headlights(port, HEADLIGHT_MASK, brightness), {urgent:true});
+  }
+  refreshUI();
+}
+
+function applyHubColour(){
+  if(S.hubColour < 0) return;
+  for(const port of portsWithRole('hublight')){
+    if(!mayWrite(port)) continue;
+    tx.send('h' + port, frame.hubLight(port, S.hubColour), {urgent:true});
+  }
+}
+
+function stopEverything(reason){
+  for(const port of portsWithRole('drive')){
+    lastSent.set(port, BRAKE);
+    sendMotor(port, BRAKE, {urgent:true});
+  }
+  for(const port of portsWithRole('steer')){
+    lastSent.set(port, 0);
+    sendMotor(port, 0, {urgent:true});
+  }
+  // brake first, then let the motors coast so they are not held under current
+  setTimeout(() => {
+    for(const port of portsWithRole('drive')){
+      lastSent.set(port, 0);
+      sendMotor(port, 0, {urgent:true});
+    }
+  }, 400);
+  safety.lock(reason || 'stopped');
+}
+
+// Safety lock - no output until every control sits at rest
+const safety = {
+  locked:true, reason:'not connected',
+  lock(reason){ resetSteering(); this.locked = true; this.reason = reason; },
+  check(input){
+    if(!this.locked) return false;
+    const atRest = input.throttle < 0.05 && input.brake < 0.05 && Math.abs(input.steer) < 0.1;
+    if(atRest && hub.connected && portsWithRole('drive').length){
+      this.locked = false;
+      if(this.reason !== 'window lost focus' && this.reason !== 'page hidden'){
+        log('Controls released - ready to drive.', 'good');
+      }
+    }
+    return this.locked;
+  }
+};
+
+// Gamepad and keyboard input
+const keys = new Set();
+let learning = null;
+
+function listGamepads(){
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  return Array.from(pads).filter(pad => pad && pad.connected);
+}
+function looksLikeGamepad(pad){
+  return pad.mapping === 'standard' || (pad.axes.length >= 2 && pad.buttons.length >= 8);
+}
+function currentGamepad(){
+  const pads = listGamepads();
+  if(!pads.length) return null;
+  if(S.padId){
+    const chosen = pads.find(pad => pad.id === S.padId);
+    if(chosen) return chosen;
+  }
+  return pads.find(pad => pad.mapping === 'standard') || pads.find(looksLikeGamepad) || pads[0];
+}
+
+// Older browsers report gamepad buttons as plain numbers instead of GamepadButton objects
+const buttonValue = button => (typeof button === 'object' ? button.value : button);
+
+function readBinding(pad, binding){
+  if(!pad || !binding) return 0;
+  if(binding.kind === 'axis') return pad.axes[binding.index] || 0;
+  const button = pad.buttons[binding.index];
+  return button ? buttonValue(button) : 0;
+}
+// Scales a raw reading by its taught rest position and span; low is 0 for triggers, -1 for sticks
+function readScaled(pad, binding, low){
+  const raw = readBinding(pad, binding);
+  return clamp((raw - (binding.rest || 0)) / (binding.span || 1), low, 1);
+}
+function pressed(pad, binding){
+  if(!pad || !binding) return false;
+  const button = pad.buttons[binding.index];
+  return !!(button && (typeof button === 'object' ? button.pressed : button > 0.5));
+}
+
+function shapeAxis(value){
+  const dead = S.deadzone / 100;
+  const magnitude = Math.abs(value);
+  if(magnitude < dead) return 0;
+  const scaled = (magnitude - dead) / (1 - dead);
+  const expo = S.expo / 100;
+  const curved = (1 - expo) * scaled + expo * scaled * scaled * scaled;
+  return Math.sign(value) * clamp(curved, 0, 1);
+}
+
+function readInput(pad){
+  const useStick = S.throttleMode === 'stick' || S.throttleMode === 'both';
+  const useTriggers = S.throttleMode === 'triggers' || S.throttleMode === 'both';
+  let value = 0;
+  if(useStick){
+    value = shapeAxis(readScaled(pad, S.map.drive, -1)) * (S.stickInvert ? -1 : 1);
+  }
+  if(useTriggers){
+    const triggers = readScaled(pad, S.map.throttle, 0) - readScaled(pad, S.map.brake, 0);
+    if(Math.abs(triggers) > Math.abs(value)) value = triggers;
+  }
+  let throttle = Math.max(value, 0);
+  let brake = Math.max(-value, 0);
+  let steer = shapeAxis(readScaled(pad, S.map.steer, -1));
+  const brakeHold = pressed(pad, S.map.handbrake) || keys.has('KeyB');
+  if(keys.has('KeyW')) throttle = Math.max(throttle, 1);
+  if(keys.has('KeyS')) brake = Math.max(brake, 1);
+  if(keys.has('KeyA')) steer = -1;
+  if(keys.has('KeyD')) steer = 1;
+  return {throttle, brake, steer, brakeHold};
+}
+
+// Teaching an input
+function startLearning(target, label){
+  const pad = currentGamepad();
+  if(!pad){
+    log('No controller detected - press a button on it first.', 'bad');
+    $('map' + cap(target)).textContent = 'No controller';
+    setTimeout(describeMapping, 2000);
+    return;
+  }
+  setTeachButton(target, true);
+  const isButtonOnly = (target === 'lights' || target === 'stop' || target === 'handbrake');
+  learning = {
+    target, label, isButtonOnly, until: performance.now() + 3000,
+    axes: pad.axes.map(v => ({rest:v, min:v, max:v})),
+    buttons: pad.buttons.map(b => ({rest:buttonValue(b), min:buttonValue(b), max:buttonValue(b)}))
+  };
+  log('Teaching ' + label + ': move it fully for three seconds.');
+  setState('Teaching ' + label, 'Move it all the way, then release.', 'lock');
+}
+function stepLearning(pad){
+  if(!learning || !pad) return;
+  pad.axes.forEach((value, i) => {
+    const slot = learning.axes[i];
+    if(!slot) return;
+    slot.min = Math.min(slot.min, value);
+    slot.max = Math.max(slot.max, value);
+  });
+  pad.buttons.forEach((button, i) => {
+    const slot = learning.buttons[i];
+    if(!slot) return;
+    const value = buttonValue(button);
+    slot.min = Math.min(slot.min, value);
+    slot.max = Math.max(slot.max, value);
+  });
+  if(performance.now() < learning.until) return;
+
+  let best = null;
+  if(!learning.isButtonOnly){
+    learning.axes.forEach((slot, i) => {
+      const range = slot.max - slot.min;
+      if(!best || range > best.range) best = {kind:'axis', index:i, range, slot};
+    });
+  }
+  learning.buttons.forEach((slot, i) => {
+    const range = slot.max - slot.min;
+    if(!best || range > best.range) best = {kind:'button', index:i, range, slot};
+  });
+
+  const target = learning.target, label = learning.label;
+  learning = null;
+  setTeachButton(target, false);
+
+  if(!best || best.range < 0.3){
+    log('Nothing moved far enough - mapping for ' + label + ' left unchanged.', 'bad');
+    refreshUI();
+    return;
+  }
+  if(target === 'lights' || target === 'stop' || target === 'handbrake'){
+    S.map[target] = {kind:'button', index:best.index};
+    log('Mapped ' + label + ' to button ' + best.index, 'good');
+  }else if(target === 'steer' || target === 'drive'){
+    const centre = (best.slot.max + best.slot.min) / 2;
+    S.map[target] = {kind:best.kind, index:best.index, rest:best.slot.rest, span:Math.max(best.slot.max - centre, 0.2)};
+    log('Mapped ' + label + ' to ' + best.kind + ' ' + best.index, 'good');
+  }else{
+    S.map[target] = {kind:best.kind, index:best.index, rest:best.slot.rest, span:Math.max(best.range, 0.2)};
+    log('Mapped ' + label + ' to ' + best.kind + ' ' + best.index, 'good');
+  }
+  saveSettings();
+  describeMapping();
+  refreshUI();
+}
+
+// Main loop
+let previousLightsButton = false, previousStopButton = false;
+
+function loop(){
+  requestAnimationFrame(loop);
+  const pad = currentGamepad();
+  updatePadPill(pad);
+
+  if(learning){ stepLearning(pad); return; }
+
+  const input = readInput(pad);
+  showTelemetry(input);
+  if(S.showRaw) renderRaw(pad, input);
+
+  if(pad){
+    const lightsDown = pressed(pad, S.map.lights);
+    if(lightsDown && !previousLightsButton && hub.connected) setLights(!lights.on);
+    previousLightsButton = lightsDown;
+
+    const stopDown = pressed(pad, S.map.stop);
+    if(stopDown && !previousStopButton) emergencyStop();
+    previousStopButton = stopDown;
+  }
+
+  if(!hub.connected) return;
+  if(safety.check(input)){ showState(input); return; }
+  drive(input);
+  showState(input);
+}
+
+function emergencyStop(){
+  if(!hub.connected) return;
+  stopEverything('stopped');
+  log('Emergency stop.', 'bad');
+}
+
+// UI
+const telemetry = {
+  valSteer:$('valSteer'), barSteer:$('barSteer'),
+  valThrottle:$('valThrottle'), barThrottle:$('barThrottle'),
+  valBrake:$('valBrake'), barBrake:$('barBrake')
+};
+function showTelemetry(input){
+  const live = hub.connected && !safety.locked;
+  const steerPercent = Math.round((live ? steerOut * (S.invertSteer ? -1 : 1) : input.steer) * 100);
+  telemetry.valSteer.textContent = steerPercent;
+  telemetry.barSteer.style.transform = 'scaleX(' + (steerPercent / 100) + ')';
+  telemetry.valThrottle.textContent = Math.round(input.throttle * 100);
+  telemetry.barThrottle.style.transform = 'scaleX(' + input.throttle + ')';
+  telemetry.valBrake.textContent = Math.round(input.brake * 100);
+  telemetry.barBrake.style.transform = 'scaleX(' + input.brake + ')';
+}
+
+let rawNextUpdate = 0;
+function renderRaw(pad, input){
+  const now = performance.now();
+  if(now < rawNextUpdate) return;
+  rawNextUpdate = now + 100;
+  const box = $('rawInput');
+  if(!pad){ box.textContent = 'No controller in use.'; return; }
+  const axes = pad.axes.map((value, index) => 'axis ' + index + ': ' + value.toFixed(2)).join('   ');
+  const active = pad.buttons
+    .map((button, index) => ({index, value:buttonValue(button)}))
+    .filter(entry => entry.value > 0.05)
+    .map(entry => 'button ' + entry.index + ': ' + entry.value.toFixed(2)).join('   ');
+  box.textContent =
+    pad.id + '\n' +
+    'mapping: ' + (pad.mapping || 'non-standard') + '   drive source: ' + S.throttleMode +
+    '   drive binding: ' + S.map.drive.kind + ' ' + S.map.drive.index + '\n' +
+    axes + '\n' +
+    (active || 'no button pressed') + '\n' +
+    'throttle ' + input.throttle.toFixed(2) +
+    '   reverse ' + input.brake.toFixed(2) +
+    '   steer ' + input.steer.toFixed(2) +
+    '   brake ' + (input.brakeHold ? 'held' : 'off');
+}
+
+function showState(input){
+  if(safety.locked){
+    const hint = portsWithRole('drive').length
+      ? 'Release the triggers and centre the stick.'
+      : 'No drive ports assigned yet - open Ports.';
+    setState('Safety lock', hint, 'lock');
+  }else if(input.brakeHold){
+    setState('Braking', 'Drive motors held.', 'err');
+  }else{
+    const moving = Math.abs(input.throttle - input.brake) > 0.02;
+    setState(moving ? 'Driving' : 'Ready', hub.device && hub.device.name ? hub.device.name : '', 'live');
+  }
+}
+function setState(text, hint, kind){
+  const line = $('stateLine');
+  line.className = 'state' + (kind ? ' ' + kind : '');
+  line.firstChild.textContent = text + ' ';
+  $('stateHint').textContent = hint || '';
+}
+
+let padLabelShown = '', padListShown = '';
+function updatePadPill(pad){
+  const pads = listGamepads();
+  const signature = pads.map(entry => entry.id).join('|');
+  if(signature !== padListShown){
+    padListShown = signature;
+    renderPadOptions(pads);
+  }
+  const label = pad ? padName(pad) : 'No controller';
+  if(label === padLabelShown) return;
+  padLabelShown = label;
+  const pill = $('pillPad');
+  pill.className = 'pill ' + (pad ? 'on' : 'warn');
+  pill.querySelector('span').textContent = label;
+}
+
+function renderPadOptions(pads){
+  const select = $('padPick');
+  select.textContent = '';
+  const auto = document.createElement('option');
+  auto.value = ''; auto.textContent = 'Choose automatically';
+  select.append(auto);
+  for(const pad of pads){
+    const option = document.createElement('option');
+    option.value = pad.id;
+    option.textContent = padName(pad) + (pad.mapping === 'standard' ? '' : ' (non-standard)');
+    select.append(option);
+  }
+  select.value = pads.some(pad => pad.id === S.padId) ? S.padId : '';
+}
+function padName(pad){
+  const id = pad.id || 'Gamepad';
+  if(/dualsense|054c/i.test(id)) return 'DualSense';
+  if(/xbox|045e/i.test(id)) return 'Xbox pad';
+  return id.length > 22 ? id.slice(0,22) + '…' : id;
+}
+
+function refreshUI(){
+  const pill = $('pillHub');
+  pill.className = 'pill ' + (hub.connected ? 'on' : 'warn');
+  pill.querySelector('span').textContent = hub.connected
+    ? (hub.sendOnly ? 'Hub (send-only)' : 'Hub connected')
+    : 'Hub offline';
+
+  const battery = $('pillBat');
+  battery.className = 'pill' + (hub.battery == null ? ' warn'
+    : hub.battery <= 10 ? ' crit'
+    : hub.battery <= 20 ? ' low'
+    : ' on');
+  battery.querySelector('span').textContent = hub.battery == null ? 'Battery -' : 'Battery ' + hub.battery + '%';
+
+  $('btnConnect').disabled = hub.connected;
+  $('btnConnect').textContent = hub.connected ? 'Connected' : 'Connect hub';
+  $('btnDisconnect').disabled = !hub.connected;
+  $('btnLights').disabled = !hub.connected;
+  $('btnLights').textContent = lights.on ? 'Lights on' : 'Lights off';
+  if(!hub.connected) setState('Not connected', 'Press the green hub button until it blinks, then connect.');
+}
+
+function updateTxStats(){
+  $('txStats').textContent = 'Sent ' + tx.sent + ' · failed ' + tx.failed;
+}
+
+const cap = text => text[0].toUpperCase() + text.slice(1);
+function describeMapping(){
+  const describe = (binding) => binding ? binding.kind + ' ' + binding.index : '-';
+  for(const target of Object.keys(S.map)){
+    const output = $('map' + cap(target));
+    if(output) output.textContent = describe(S.map[target]);
+  }
+}
+function setTeachButton(target, active){
+  const button = $('learn' + cap(target));
+  button.disabled = active;
+  button.textContent = active ? 'Move it…' : 'Teach';
+}
+
+function renderPorts(){
+  const body = $('portRows');
+  body.textContent = '';
+  const ports = new Set([...hub.ports.keys(), ...Object.keys(S.ports).map(Number)]);
+  if(!ports.size){
+    const row = body.insertRow();
+    const cell = row.insertCell();
+    cell.colSpan = 5; cell.className = 'num';
+    cell.textContent = 'Nothing detected yet.';
+    return;
+  }
+  for(const port of [...ports].sort((a,b) => a - b)){
+    const detected = hub.ports.get(port);
+    const assigned = S.ports[port] || {role:'none', invert:false};
+    const row = body.insertRow();
+
+    row.insertCell().textContent = port;
+    const type = row.insertCell();
+    type.className = 'num';
+    type.textContent = detected ? (DEVICE_NAMES[detected.type] || ('type 0x' + detected.type.toString(16))) : 'not reported';
+
+    const roleCell = row.insertCell();
+    const select = document.createElement('select');
+    for(const role of ROLES){
+      const option = document.createElement('option');
+      option.value = role; option.textContent = role;
+      if(role === assigned.role) option.selected = true;
+      select.append(option);
+    }
+    select.addEventListener('change', () => {
+      S.ports[port] = {...(S.ports[port] || assigned), role:select.value};
+      lastSent.delete(port);
+      saveSettings();
+    });
+    roleCell.append(select);
+
+    const invertCell = row.insertCell();
+    const invert = document.createElement('input');
+    invert.type = 'checkbox';
+    invert.checked = !!assigned.invert;
+    invert.addEventListener('change', () => {
+      S.ports[port] = {...(S.ports[port] || assigned), invert:invert.checked};
+      lastSent.delete(port);
+      saveSettings();
+    });
+    invertCell.append(invert);
+
+    const testCell = row.insertCell();
+    const test = document.createElement('button');
+    test.textContent = 'Test';
+    test.addEventListener('click', () => testPort(port));
+    testCell.append(test);
+  }
+}
+
+async function testPort(port){
+  if(!hub.connected){ log('Connect the hub first.', 'bad'); return; }
+  if(!mayWrite(port)){ log('Port ' + port + ' is not a motor or light - not writing to it.', 'bad'); return; }
+  log('Testing port ' + port + ' at 40% for 0.6 s.');
+  sendMotor(port, 40, {urgent:true});
+  await sleep(600);
+  sendMotor(port, 0, {urgent:true});
+  lastSent.delete(port);
+}
+
+// Content switcher
+const TAB_KEY = 'movehub-pad.tab';
+const switcherButtons = Array.from(document.querySelectorAll('.switcher button'));
+function showTab(name){
+  for(const btn of switcherButtons) btn.setAttribute('aria-selected', String(btn.dataset.panel === name));
+  for(const panel of document.querySelectorAll('.panel')) panel.hidden = panel.dataset.panel !== name;
+  try{ localStorage.setItem(TAB_KEY, name); }catch(err){ /* private mode */ }
+}
+for(const btn of switcherButtons){
+  btn.addEventListener('click', () => showTab(btn.dataset.panel));
+}
+showTab((() => { try{ return localStorage.getItem(TAB_KEY); }catch(err){ return null; } })() || 'drive');
+
+// Settings wiring
+function bindRange(id, key, suffix, onChange){
+  const input = $(id), output = $(id.replace('set','out'));
+  input.value = S[key];
+  output.textContent = S[key] + (suffix || '');
+  input.addEventListener('input', () => {
+    S[key] = Number(input.value);
+    output.textContent = S[key] + (suffix || '');
+    saveSettings();
+    if(onChange) onChange();
+  });
+}
+function bindCheck(id, key, onChange){
+  const input = $(id);
+  input.checked = !!S[key];
+  input.addEventListener('change', () => {
+    S[key] = input.checked;
+    saveSettings();
+    if(onChange) onChange();
+  });
+}
+
+bindRange('setMaxPower','maxPower','%');
+bindRange('setTurnAssist','turnAssist','%');
+bindRange('setSteerTorque','steerTorque','%');
+bindRange('setDeadzone','deadzone','%');
+bindRange('setExpo','expo','%');
+bindRange('setSteerTime','steerTime',' ms');
+bindRange('setReturnTime','returnTime',' ms');
+bindRange('setSteerSpeedCut','steerSpeedCut','%');
+bindRange('setLightBrightness','lightBrightness','%', () => { if(lights.on) setLights(true); });
+bindCheck('setSteerHold','steerHold');
+bindCheck('setInvertDrive','invertDrive');
+bindCheck('setInvertSteer','invertSteer');
+bindCheck('setSwapSides','swapSides');
+bindCheck('setWithResponse','withResponse');
+bindCheck('setAutoReconnect','autoReconnect');
+bindCheck('setHexLog','hexLog');
+
+const hubColour = $('setHubColour');
+hubColour.value = String(S.hubColour);
+hubColour.addEventListener('change', () => { S.hubColour = Number(hubColour.value); saveSettings(); applyHubColour(); });
+
+$('btnConnect').addEventListener('click', connectHub);
+$('btnDisconnect').addEventListener('click', disconnectHub);
+$('btnStop').addEventListener('click', emergencyStop);
+$('btnLights').addEventListener('click', () => { if(hub.connected) setLights(!lights.on); });
+$('btnHubInfo').addEventListener('click', () => {
+  if(!hub.connected){ log('Connect the hub first.', 'bad'); return; }
+  tx.send('info-type', frame.hubProperty(0x0b, 0x05), {urgent:true});
+  tx.send('info-fw', frame.hubProperty(0x03, 0x05), {urgent:true});
+  tx.send('info-bat', frame.hubProperty(0x06, 0x05), {urgent:true});
+  log('Asked the hub for type, firmware and battery.');
+});
+$('btnClearLog').addEventListener('click', () => { logEl.textContent = ''; logLines.length = 0; });
+$('btnCopyLog').addEventListener('click', async () => {
+  try{ await navigator.clipboard.writeText(logLines.join('\n')); log('Log copied.'); }
+  catch(err){ log('Clipboard blocked - select the log text manually.', 'bad'); }
+});
+$('btnKnownLayout').addEventListener('click', () => {
+  S.ports = structuredClone(KNOWN_LAYOUT);
+  saveSettings(); renderPorts(); lastSent.clear();
+  log('Applied the known 42176 / 42214 port layout.');
+});
+$('btnClearPorts').addEventListener('click', () => {
+  S.ports = {}; saveSettings(); renderPorts(); lastSent.clear();
+  log('Port assignments cleared.');
+});
+
+const padPick = $('padPick');
+padPick.addEventListener('change', () => {
+  S.padId = padPick.value;
+  padLabelShown = '';
+  saveSettings();
+  log(S.padId ? 'Using ' + S.padId : 'Picking the controller automatically.');
+});
+
+bindCheck('setShowRaw','showRaw', () => { $('rawInput').hidden = !S.showRaw; });
+$('rawInput').hidden = !S.showRaw;
+
+const throttleMode = $('setThrottleMode');
+throttleMode.value = S.throttleMode;
+throttleMode.addEventListener('change', () => {
+  S.throttleMode = throttleMode.value;
+  saveSettings();
+  describeMapping();
+  log(S.throttleMode === 'stick' ? 'Throttle moved to the right stick.'
+    : S.throttleMode === 'both' ? 'Right stick and triggers both active.'
+    : 'Throttle back on the triggers.');
+});
+bindCheck('setStickInvert','stickInvert');
+
+$('learnDrive').addEventListener('click', () => startLearning('drive','drive stick'));
+$('learnThrottle').addEventListener('click', () => startLearning('throttle','throttle'));
+$('learnBrake').addEventListener('click', () => startLearning('brake','reverse'));
+$('learnSteer').addEventListener('click', () => startLearning('steer','steering'));
+$('learnHandbrake').addEventListener('click', () => startLearning('handbrake','brake button'));
+$('learnLights').addEventListener('click', () => startLearning('lights','lights button'));
+$('learnStop').addEventListener('click', () => startLearning('stop','stop button'));
+$('resetMap').addEventListener('click', () => {
+  S.map = structuredClone(DEFAULTS.map);
+  saveSettings(); describeMapping();
+  log('Mapping reset to the DualSense defaults.');
+});
+
+// Global safety hooks
+addEventListener('keydown', event => {
+  if(event.code === 'Space'){ event.preventDefault(); emergencyStop(); return; }
+  if(event.code === 'KeyL' && hub.connected){ setLights(!lights.on); return; }
+  keys.add(event.code);
+});
+addEventListener('keyup', event => keys.delete(event.code));
+addEventListener('blur', () => { keys.clear(); if(hub.connected) stopEverything('window lost focus'); });
+addEventListener('gamepadconnected', event => log('Controller connected: ' + event.gamepad.id, 'good'));
+addEventListener('gamepaddisconnected', () => { log('Controller disconnected.', 'bad'); if(hub.connected) stopEverything('controller gone'); });
+document.addEventListener('visibilitychange', () => { if(document.hidden && hub.connected) stopEverything('page hidden'); });
+addEventListener('blur', () => { keys.clear(); if(hub.connected) stopEverything('window lost focus'); });
+addEventListener('pagehide', () => { if(hub.connected) stopEverything('page closed'); });
+
+// Helpers and boot
+function clamp(value, low, high){ return value < low ? low : (value > high ? high : value); }
+function sleep(ms){ return new Promise(resolve => setTimeout(resolve, ms)); }
+
+if(!navigator.bluetooth){
+  log('Web Bluetooth is not available here. On iPhone and iPad open this page in Bluefy; on a computer use Chrome or Edge over HTTPS.', 'bad');
+}else if(!isSecureContext){
+  log('This page is not in a secure context. Web Bluetooth needs HTTPS or localhost.', 'bad');
+}
+describeMapping();
+renderPorts();
+refreshUI();
+updateTxStats();
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
