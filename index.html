@@ -29,7 +29,7 @@ THE SOFTWARE.
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<title>Move Hub Pad · direction douce</title>
+<title>Move Hub Pad · direction douce 2</title>
 <meta name="robots" content="noindex">
 <style>
 /* Lamborghini: absolute black, white type, one gold CTA. Depth comes
@@ -297,7 +297,7 @@ td button{padding:4px 12px;min-height:30px;font-size:11px}
 <div class="wrap">
 
 <header class="strip">
-  <div class="mark">Move Hub Pad · direction douce</div>
+  <div class="mark">Move Hub Pad · direction douce 2</div>
   <div class="pillrow">
     <span class="pill" id="pillHub"><span>Hub offline</span></span>
     <span class="pill" id="pillPad"><span>No controller</span></span>
@@ -335,6 +335,9 @@ td button{padding:4px 12px;min-height:30px;font-size:11px}
       <button class="ghost" id="btnLights">Lights off</button>
       <button class="ghost" id="btnDisconnect" disabled>Disconnect</button>
     </div>
+
+    <button class="ghost" id="btnCentre" style="width:100%" disabled>Calibrer la direction</button>
+    <p class="note" id="centreNote"></p>
 
     <p class="note kbd">Keyboard also works for testing on a desktop: W / S drive, A / D steer, B brakes, L toggles the lights, Space stops.</p>
     <p class="note">For LEGO® Technic sets 42176, 42214 and 42239. Step by step: <a href="https://msmiyels.github.io/move-hub-pad/guide/" target="_blank" rel="noopener">How to use a controller with the LEGO Technic Move Hub</a>.</p>
@@ -405,6 +408,15 @@ td button{padding:4px 12px;min-height:30px;font-size:11px}
         <input type="range" id="setExpo" min="0" max="100" step="5"><output id="outExpo"></output></div>
       <div class="field"><label for="setSteerSpeedCut">Braquage réduit à pleine vitesse<em>0 % = même braquage à toute vitesse</em></label>
         <input type="range" id="setSteerSpeedCut" min="0" max="70" step="5"><output id="outSteerSpeedCut"></output></div>
+    </div>
+    <div class="group">
+      <h2>Recentrage</h2>
+      <div class="field"><label for="setRecentre">Roues droites joystick relâché<em>Demande une calibration après chaque connexion (onglet Drive)</em></label>
+        <input type="checkbox" id="setRecentre"></div>
+      <div class="field"><label for="setCentreForce">Force de recentrage<em>Plus haut = plus ferme. Baisser si les roues oscillent</em></label>
+        <input type="range" id="setCentreForce" min="10" max="60" step="5"><output id="outCentreForce"></output></div>
+      <div class="field"><label for="setCentreTrim">Centrage fin<em>À ajuster si la voiture tire d'un côté</em></label>
+        <input type="range" id="setCentreTrim" min="-20" max="20" step="1"><output id="outCentreTrim"></output></div>
     </div>
     <div class="group">
       <h2>Driving</h2>
@@ -497,6 +509,7 @@ const DEFAULTS = {
   maxPower:80, turnAssist:30, steerTorque:30, steerHold:false,
   deadzone:5, expo:60,
   steerTime:600, returnTime:350, steerSpeedCut:0,
+  recentre:true, centreForce:25, centreTrim:0,
   invertDrive:false, invertSteer:false, swapSides:false,
   throttleMode:'triggers', stickInvert:true,
   lightBrightness:100, hubColour:-1,
@@ -703,6 +716,7 @@ function closeLink(reason){
   hub.connected = false;
   hub.ports.clear();
   tx.detach();
+  centring.reset();
   lights.on = false;
   lastSent.clear();
   safety.lock(reason);
@@ -725,6 +739,7 @@ async function disconnectHub(){
   hub.manualDisconnect = true;
   if(hub.connected){
     stopEverything('disconnecting');
+    if(centring.subscribed) centring.subscribe(false);
     await sleep(120);
     tx.send('bye', frame.hubAction(0x02), {urgent:true});
     await sleep(150);
@@ -743,6 +758,7 @@ function onNotification(event){
     case 0x01: onHubProperty(data); break;
     case 0x04: onPortAttached(data); break;
     case 0x05: onHubError(data); break;
+    case 0x45: centring.onPosition(data); break;
     default: break;
   }
 }
@@ -869,9 +885,134 @@ function drive(input){
   if(Math.abs(steer - steerLastValue) > 0.04){ steerLastValue = steer; steerLastChange = now; }
   let torque = S.steerTorque;
   if(S.steerHold) torque *= 1 - 0.5 * clamp((now - steerLastChange - 400) / 1000, 0, 1);  // fade, no step
+  if(centring.active()){
+    if(input.steer === 0){ resetSteering(); centring.hold(now); return; }
+    centring.release();
+  }
   for(const port of steerPorts){
     sendIfChanged(port, steer * torque * (S.ports[port].invert ? -1 : 1));
   }
+}
+
+// Recentring. The steering motor reports its angle (port mode 2). Calibration sweeps
+// gently to both end stops and takes the middle; afterwards, stick at rest = wheels driven
+// back to that middle. Without feedback nothing changes compared to plain force steering.
+// Only plain power commands are used, never a "go to position" command.
+const SWEEP_MAX = 35, DONE = 4, WAKE = 7;
+const centring = {
+  port:null, pos:null, posAt:0, vel:0, subscribed:false, note:'',
+  phase:'', dir:1, power:0, movedAt:0, movedPos:0, phaseAt:0, stepAt:0, first:0, sign:1,
+  ready:false, middle:0, settled:true, activeSince:0, gaveUp:false, boost:0,
+  crawl:12, started:false, look:110, gain:0.3, side:0,                     // crawl = power that just gets the steering moving
+
+  subscribe(on){
+    // delta 3 degrees: a delta of 0 floods and crashes the hub
+    tx.send('sub' + this.port, new Uint8Array([0x0a,0x00,0x41,this.port,0x02,3,0x00,0x00,0x00,on ? 1 : 0]), {urgent:true});
+  },
+  reset(){ this.abort(); this.port = null; this.pos = null; this.subscribed = false; this.ready = false; this.vel = 0; this.note = ''; },
+  abort(){
+    if(this.phase){ log('Calibration interrompue.', 'bad'); this.note = 'Calibration interrompue, à refaire.'; }
+    this.phase = ''; this.release();
+    refreshCentring();
+  },
+  release(){ this.settled = false; this.gaveUp = false; this.activeSince = 0; this.boost = 0; },
+  active(){ return this.ready && S.recentre; },
+
+  onPosition(data){
+    if(data[3] !== this.port) return;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const pos = data.length >= 8 ? view.getInt32(4, true) : data.length >= 6 ? view.getInt16(4, true) : view.getInt8(4);
+    const now = performance.now();
+    if(this.pos !== null) this.vel = 0.5 * this.vel + 0.5 * (pos - this.pos) / Math.max(8, now - this.posAt);
+    this.pos = pos; this.posAt = now;
+  },
+
+  start(){
+    if(!hub.connected || this.phase) return;
+    if(safety.locked){ log("Relâche d'abord les commandes, puis recommence.", 'bad'); return; }
+    this.port = portsWithRole('steer')[0];
+    if(this.port == null || hub.sendOnly || !mayWrite(this.port)){ this.note = 'Moteur de direction non lisible.'; refreshCentring(); return; }
+    for(const port of portsWithRole('drive')) sendIfChanged(port, 0);
+    sendIfChanged(this.port, 0);
+    this.ready = false; this.pos = null; this.vel = 0;
+    this.phase = 'wait'; this.phaseAt = performance.now();
+    this.subscribe(true); this.subscribed = true;
+    log('Calibration de la direction…');
+  },
+  begin(phase, dir, now){
+    this.phase = phase; this.dir = dir; this.power = 8; this.started = false;
+    this.phaseAt = this.movedAt = this.stepAt = now; this.movedPos = this.pos;
+  },
+  fail(text){
+    this.phase = ''; this.ready = false; this.note = text;
+    sendIfChanged(this.port, 0); log(text, 'bad');
+  },
+  calibrate(now){
+    setState('Calibration', 'Les roues vont à fond des deux côtés. Ne touche à rien.', 'lock');
+    if(this.phase === 'wait'){
+      if(this.pos !== null) this.begin('a', 1, now);
+      else if(now - this.phaseAt > 2000) this.fail('Le hub ne renvoie pas la position : recentrage indisponible.');
+      return;
+    }
+    if(Math.abs(this.pos - this.movedPos) >= 3){
+      if(!this.started && Math.abs(this.pos - this.movedPos) < 30){
+        this.started = true;
+        this.crawl = this.phase === 'a' ? this.power : Math.max(this.crawl > 20 ? 0 : this.crawl, this.power);
+      }
+      this.movedPos = this.pos; this.movedAt = this.stepAt = now;
+    }
+    if(now - this.phaseAt > 6000){ this.fail('Calibration trop longue, abandonnée.'); return; }
+    if(now - this.stepAt > 90 && this.power < SWEEP_MAX){ this.power += 3; this.stepAt = now; }
+    if(this.power >= SWEEP_MAX && now - this.movedAt > 400 && now - this.stepAt > 300){
+      if(this.phase === 'a'){ this.first = this.pos; this.begin('b', -1, now); return; }
+      const travel = this.first - this.pos;
+      if(Math.abs(travel) < 20){ this.fail('Course trop faible (' + Math.abs(travel) + '°). Roues bloquées ?'); return; }
+      this.sign = Math.sign(travel);
+      this.middle = (this.first + this.pos) / 2;
+      this.phase = ''; this.ready = true; this.note = ''; this.look = 110; this.gain = 0.3; this.vel = 0;
+      this.release();
+      log('Direction calibrée : course ' + Math.abs(travel) + '°.', 'good');
+      return;
+    }
+    sendIfChanged(this.port, this.dir * this.power);
+  },
+
+  // Called on every frame while the stick is at rest
+  hold(now){
+    if(this.gaveUp){ sendIfChanged(this.port, 0); return; }
+    const error = this.middle + S.centreTrim - this.pos;
+    if(this.settled){
+      if(Math.abs(error) <= WAKE){ sendIfChanged(this.port, BRAKE); return; }
+      this.release();
+    }
+    if(!this.activeSince){ this.activeSince = this.movedAt = now; this.movedPos = this.pos; this.side = Math.sign(error); }
+    if(Math.abs(error) > DONE && Math.sign(error) !== this.side){
+      // overshot: brake earlier and push less from now on
+      this.side = Math.sign(error); this.boost = 0;
+      this.look = Math.min(260, this.look + 40); this.gain = Math.max(0.05, this.gain * 0.6);
+    }
+    const limit = 3 / Math.max(1, now - this.posAt);   // no report for a while = moving slower than this
+    const vel = now - this.posAt > 150 ? 0 : clamp(this.vel, -limit, limit);
+    const ahead = error - vel * this.look;              // where it will be once the command arrives
+    if(Math.abs(error) <= DONE && Math.abs(vel) < 0.05){ this.settled = true; sendIfChanged(this.port, BRAKE); return; }
+    if(now - this.activeSince > 2500){
+      this.gaveUp = true; sendIfChanged(this.port, 0);
+      log('Recentrage incomplet (écart ' + Math.round(error) + '°).', 'bad');
+      return;
+    }
+    if(Math.abs(ahead) <= DONE || Math.sign(ahead) !== Math.sign(error)){ sendIfChanged(this.port, BRAKE); return; }
+    if(Math.abs(this.pos - this.movedPos) >= 3){ this.movedPos = this.pos; this.movedAt = now; this.boost = Math.max(0, this.boost - 3); }
+    else if(now - this.movedAt > 100){ this.movedAt = now; this.boost += 3; }   // friction: push a little more
+    const power = Math.min(Math.max(S.centreForce, this.crawl + 3), this.crawl + Math.max(0, Math.abs(ahead) - 8) * this.gain + this.boost);
+    sendIfChanged(this.port, this.sign * Math.sign(ahead) * power);
+  }
+};
+function refreshCentring(){
+  const button = $('btnCentre');
+  button.textContent = centring.phase ? 'Calibration…' : centring.ready ? 'Recalibrer la direction' : 'Calibrer la direction';
+  button.disabled = !hub.connected || !!centring.phase;
+  $('centreNote').textContent = centring.note || (centring.ready ? 'Direction calibrée : joystick relâché, les roues se remettent droites.'
+    : 'À faire après chaque connexion pour que les roues se remettent droites.');
 }
 
 function setLights(on){
@@ -914,7 +1055,7 @@ function stopEverything(reason){
 // Safety lock - no output until every control sits at rest
 const safety = {
   locked:true, reason:'not connected',
-  lock(reason){ resetSteering(); this.locked = true; this.reason = reason; },
+  lock(reason){ resetSteering(); centring.abort(); this.locked = true; this.reason = reason; },
   check(input){
     if(!this.locked) return false;
     const atRest = input.throttle < 0.05 && input.brake < 0.05 && Math.abs(input.steer) < 0.1;
@@ -1100,6 +1241,7 @@ function loop(){
 
   if(!hub.connected) return;
   if(safety.check(input)){ showState(input); return; }
+  if(centring.phase){ centring.calibrate(performance.now()); refreshCentring(); return; }
   drive(input);
   showState(input);
 }
@@ -1225,6 +1367,7 @@ function refreshUI(){
   $('btnConnect').disabled = hub.connected;
   $('btnConnect').textContent = hub.connected ? 'Connected' : 'Connect hub';
   $('btnDisconnect').disabled = !hub.connected;
+  refreshCentring();
   $('btnLights').disabled = !hub.connected;
   $('btnLights').textContent = lights.on ? 'Lights on' : 'Lights off';
   if(!hub.connected) setState('Not connected', 'Press the green hub button until it blinks, then connect.');
@@ -1372,6 +1515,10 @@ hubColour.addEventListener('change', () => { S.hubColour = Number(hubColour.valu
 $('btnConnect').addEventListener('click', connectHub);
 $('btnDisconnect').addEventListener('click', disconnectHub);
 $('btnStop').addEventListener('click', emergencyStop);
+$('btnCentre').addEventListener('click', () => centring.start());
+bindCheck('setRecentre','recentre');
+bindRange('setCentreForce','centreForce','%', () => centring.release());
+bindRange('setCentreTrim','centreTrim','°', () => centring.release());
 $('btnLights').addEventListener('click', () => { if(hub.connected) setLights(!lights.on); });
 $('btnHubInfo').addEventListener('click', () => {
   if(!hub.connected){ log('Connect the hub first.', 'bad'); return; }
