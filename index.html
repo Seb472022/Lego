@@ -29,7 +29,7 @@ THE SOFTWARE.
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<title>Move Hub Pad · direction douce 2</title>
+<title>Move Hub Pad · direction douce 3</title>
 <meta name="robots" content="noindex">
 <style>
 /* Lamborghini: absolute black, white type, one gold CTA. Depth comes
@@ -297,7 +297,7 @@ td button{padding:4px 12px;min-height:30px;font-size:11px}
 <div class="wrap">
 
 <header class="strip">
-  <div class="mark">Move Hub Pad · direction douce 2</div>
+  <div class="mark">Move Hub Pad · direction douce 3</div>
   <div class="pillrow">
     <span class="pill" id="pillHub"><span>Hub offline</span></span>
     <span class="pill" id="pillPad"><span>No controller</span></span>
@@ -509,7 +509,7 @@ const DEFAULTS = {
   maxPower:80, turnAssist:30, steerTorque:30, steerHold:false,
   deadzone:5, expo:60,
   steerTime:600, returnTime:350, steerSpeedCut:0,
-  recentre:true, centreForce:25, centreTrim:0,
+  recentre:true, centreForce:35, centreTrim:0,
   invertDrive:false, invertSteer:false, swapSides:false,
   throttleMode:'triggers', stickInvert:true,
   lightBrightness:100, hubColour:-1,
@@ -934,9 +934,10 @@ const centring = {
     if(this.port == null || hub.sendOnly || !mayWrite(this.port)){ this.note = 'Moteur de direction non lisible.'; refreshCentring(); return; }
     for(const port of portsWithRole('drive')) sendIfChanged(port, 0);
     sendIfChanged(this.port, 0);
-    this.ready = false; this.pos = null; this.vel = 0;
+    this.ready = false; this.vel = 0;
     this.phase = 'wait'; this.phaseAt = performance.now();
-    this.subscribe(true); this.subscribed = true;
+    // Already listening: the hub only reports changes, so the last known angle still holds
+    if(!this.subscribed || this.pos === null){ this.pos = null; this.subscribe(true); this.subscribed = true; }
     log('Calibration de la direction…');
   },
   begin(phase, dir, now){
